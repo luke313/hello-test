@@ -192,8 +192,7 @@ fun MiniPlayer(
 fun Artwork(uri: Uri?, size: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val bitmap by produceState<ImageBitmap?>(initialValue = null, uri) {
-        value = null
-        if (uri != null) value = withContext(Dispatchers.IO) { loadArtwork(context, uri) }
+        value = if (uri == null) null else withContext(Dispatchers.IO) { loadArtwork(context, uri) }
     }
     Box(
         modifier.size(size).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
