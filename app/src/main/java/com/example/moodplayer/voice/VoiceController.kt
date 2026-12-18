@@ -76,7 +76,7 @@ class VoiceController(
         _state.update { it.copy(mode = ListenMode.PUSH_TO_TALK, partial = "", message = MSG_LISTENING) }
         val ok = engine.start(
             CommandVocabulary.grammarJson(includeWake = false),
-            AudioConfig(s.micSource, s.echoCanceler),
+            AudioConfig(s.micSource, s.echoCanceler, s.musicEchoCanceller),
             object : RecognitionListener {
                 override fun onPartial(text: String) = post { _state.update { it.copy(partial = text) } }
                 override fun onResult(result: Recognition) = post { onPushToTalkResult(result, s.minConfidence) }
@@ -116,7 +116,7 @@ class VoiceController(
         val s = settings.current()
         val ok = engine.start(
             CommandVocabulary.grammarJson(includeWake = true),
-            AudioConfig(s.micSource, s.echoCanceler),
+            AudioConfig(s.micSource, s.echoCanceler, s.musicEchoCanceller),
             object : RecognitionListener {
                 override fun onPartial(text: String) = post { _state.update { it.copy(partial = text) } }
                 override fun onResult(result: Recognition) = post { onWakeResult(result, s.minConfidence) }

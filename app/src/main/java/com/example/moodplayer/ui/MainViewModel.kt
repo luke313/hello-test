@@ -151,6 +151,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setMinConfidence(v: Float) { viewModelScope.launch { graph.settings.setMinConfidence(v) } }
     fun setMicSource(v: MicSource) { viewModelScope.launch { graph.settings.setMicSource(v) } }
     fun setEchoCanceler(v: Boolean) { viewModelScope.launch { graph.settings.setEchoCanceler(v) } }
+    fun setMusicEchoCanceller(v: Boolean) { viewModelScope.launch { graph.settings.setMusicEchoCanceller(v) } }
+    val echoStats = graph.voiceEngine.echoStats
 
     fun clearCrash() {
         CrashHandler.clear(getApplication())

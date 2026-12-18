@@ -13,7 +13,13 @@ sealed interface ModelStatus {
 /** One final recognizer result. [confidence] is the mean word confidence (0..1). */
 data class Recognition(val text: String, val confidence: Float)
 
-data class AudioConfig(val source: MicSource, val useEffects: Boolean)
+data class AudioConfig(
+    val source: MicSource,
+    /** Platform AcousticEchoCanceler / NoiseSuppressor (built for calls; weak against music). */
+    val useEffects: Boolean,
+    /** Our own echo canceller fed with the exact music being played (see voice/echo). */
+    val softwareAec: Boolean = true,
+)
 
 interface RecognitionListener {
     fun onPartial(text: String)
@@ -26,6 +32,9 @@ interface RecognitionListener {
  * Only one listening session at a time.
  */
 interface VoiceEngine {
+    /** Live echo-canceller diagnostics while listening (null when off / not listening). */
+    val echoStats: StateFlow<com.example.moodplayer.voice.echo.EchoCanceller.Stats?>
+
     val modelStatus: StateFlow<ModelStatus>
     val isListening: Boolean
     val echoCancelerAvailable: Boolean

@@ -32,8 +32,14 @@ class PlayerCommandExecutor(
         repeat(2) { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, if (it == 1) AudioManager.FLAG_SHOW_UI else 0) }
     }
 
-    override fun duck() = player.setPlayerVolume(DUCK_VOLUME)
-    override fun unduck() = player.setPlayerVolume(1f)
+    override fun duck() = setVolume(DUCK_VOLUME)
+    override fun unduck() = setVolume(1f)
+
+    private fun setVolume(v: Float) {
+        player.setPlayerVolume(v)
+        // Keep the echo-canceller reference at the level the speaker actually plays.
+        com.example.moodplayer.voice.echo.PlaybackReference.playerVolume = v
+    }
 
     companion object {
         const val DUCK_VOLUME = 0.3f

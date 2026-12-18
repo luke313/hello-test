@@ -21,6 +21,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.example.moodplayer.voice.echo.EchoCanceller
+import com.example.moodplayer.voice.echo.PlaybackReference
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -38,6 +40,9 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
 
     override val echoCancelerAvailable: Boolean by lazy { safe { AcousticEchoCanceler.isAvailable() } }
     override val noiseSuppressorAvailable: Boolean by lazy { safe { NoiseSuppressor.isAvailable() } }
+
+    private val _echoStats = MutableStateFlow<EchoCanceller.Stats?>(null)
+    override val echoStats: StateFlow<EchoCanceller.Stats?> = _echoStats.asStateFlow()
 
     @Volatile private var model: Model? = null
     private val loadMutex = Mutex()
@@ -136,18 +141,28 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
         AppLog.i(
             TAG,
             "Listening: source=${audio.source}, AEC=${effects.any { it is AcousticEchoCanceler }}, " +
-                "NS=${effects.any { it is NoiseSuppressor }}",
+                "NS=${effects.any { it is NoiseSuppressor }}, softwareAEC=${audio.softwareAec}",
         )
+        val canceller = if (audio.softwareAec) EchoCanceller(PlaybackReference.buffer) else null
         val id = session.incrementAndGet()
         activeId = id
-        val t = Thread({ loop(id, record, recognizer, effects, listener) }, "vosk-listener")
+        val t = Thread({ loop(id, record, recognizer, effects, canceller, listener) }, "vosk-listener")
         worker = t
         t.start()
         return true
     }
 
-    private fun loop(id: Int, record: AudioRecord, recognizer: Recognizer, effects: List<AudioEffect>, listener: RecognitionListener) {
+    private fun loop(
+        id: Int,
+        record: AudioRecord,
+        recognizer: Recognizer,
+        effects: List<AudioEffect>,
+        canceller: EchoCanceller?,
+        listener: RecognitionListener,
+    ) {
         val buffer = ShortArray(SAMPLE_RATE / 10) // 100 ms
+        val cleaned = ShortArray(buffer.size + 1024)
+        var lastStatsLog = 0L
         var lastPartial = ""
         fun running() = session.get() == id
         try {
@@ -160,7 +175,25 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
                     break
                 }
                 if (n == 0) continue
-                if (recognizer.acceptWaveForm(buffer, n)) {
+                val now = System.nanoTime()
+                var audio = buffer
+                var count = n
+                if (canceller != null) {
+                    count = canceller.process(buffer, n, now, cleaned)
+                    audio = cleaned
+                    val st = canceller.stats
+                    _echoStats.value = st
+                    if (now - lastStatsLog > 5_000_000_000L) {
+                        lastStatsLog = now
+                        AppLog.i(
+                            TAG,
+                            "Echo canceller: music=${st.musicActive} cancelling=${st.cancelling} " +
+                                "delay=${st.delayMs ?: "?"}ms ERLE=${"%.1f".format(java.util.Locale.US, st.erleDb)}dB",
+                        )
+                    }
+                    if (count == 0) continue
+                }
+                if (recognizer.acceptWaveForm(audio, count)) {
                     lastPartial = ""
                     parseResult(recognizer.result)?.let { if (running()) listener.onResult(it) }
                 } else {
@@ -179,6 +212,7 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
             record.release()
             effects.forEach { runCatching { it.release() } }
             recognizer.close()
+            _echoStats.value = null
         }
     }
 

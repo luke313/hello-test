@@ -29,6 +29,8 @@ data class Settings(
     val minConfidence: Float = DEFAULT_MIN_CONFIDENCE,
     val micSource: MicSource = MicSource.VOICE_RECOGNITION,
     val echoCanceler: Boolean = true,
+    /** Software echo canceller using the music being played as reference. */
+    val musicEchoCanceller: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_MIN_CONFIDENCE = 0.6f
@@ -44,6 +46,7 @@ class SettingsRepository(private val context: Context) {
         val minConfidence = floatPreferencesKey("min_confidence")
         val micSource = stringPreferencesKey("mic_source")
         val echoCanceler = booleanPreferencesKey("echo_canceler")
+        val musicAec = booleanPreferencesKey("music_aec")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
@@ -60,6 +63,7 @@ class SettingsRepository(private val context: Context) {
         micSource = this[Keys.micSource]?.let { runCatching { MicSource.valueOf(it) }.getOrNull() }
             ?: MicSource.VOICE_RECOGNITION,
         echoCanceler = this[Keys.echoCanceler] ?: true,
+        musicEchoCanceller = this[Keys.musicAec] ?: true,
     )
 
     suspend fun setShuffle(v: Boolean) = context.dataStore.edit { it[Keys.shuffle] = v }
@@ -69,4 +73,5 @@ class SettingsRepository(private val context: Context) {
     suspend fun setMinConfidence(v: Float) = context.dataStore.edit { it[Keys.minConfidence] = v }
     suspend fun setMicSource(v: MicSource) = context.dataStore.edit { it[Keys.micSource] = v.name }
     suspend fun setEchoCanceler(v: Boolean) = context.dataStore.edit { it[Keys.echoCanceler] = v }
+    suspend fun setMusicEchoCanceller(v: Boolean) = context.dataStore.edit { it[Keys.musicAec] = v }
 }

@@ -41,6 +41,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenLogs: () -> Unit
     val model by vm.modelStatus.collectAsStateWithLifecycle()
     val tracks by vm.tracks.collectAsStateWithLifecycle()
     val wakeRunning by vm.wakeServiceRunning.collectAsStateWithLifecycle()
+    val echo by vm.echoStats.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(title = "تنظیمات", onBack = onBack)
@@ -91,7 +92,12 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenLogs: () -> Unit
                 vm.setMicSource(MicSource.VOICE_COMMUNICATION)
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("حذف اکو و نویز (در صورت پشتیبانی)", Modifier.weight(1f))
+                Text("حذف صدای موزیک از میکروفون (نرم‌افزاری)", Modifier.weight(1f))
+                Switch(checked = settings.musicEchoCanceller, onCheckedChange = vm::setMusicEchoCanceller)
+            }
+            Hint("صدای آهنگی که خود برنامه پخش می‌کند از صدای میکروفون کم می‌شود تا فرمان شما بهتر شنیده شود. چند ثانیه بعد از شروع آهنگ به حداکثر دقت می‌رسد.")
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("حذف اکو و نویز سخت‌افزاری گوشی (در صورت پشتیبانی)", Modifier.weight(1f))
                 Switch(checked = settings.echoCanceler, onCheckedChange = vm::setEchoCanceler)
             }
             Hint("تغییر میکروفون از دفعهٔ بعدی که شنیدن شروع شود اعمال می‌شود.")
@@ -112,6 +118,15 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenLogs: () -> Unit
             Info("حذف اکو (AEC) در دسترس", if (vm.echoCancelerAvailable) "بله" else "خیر")
             Info("کاهش نویز در دسترس", if (vm.noiseSuppressorAvailable) "بله" else "خیر")
             Info("حالت بیدارباش", if (wakeRunning) "در حال گوش دادن" else "خاموش")
+            Info(
+                "حذف صدای موزیک",
+                when {
+                    echo == null -> "غیرفعال (در حال گوش دادن نیست)"
+                    !echo!!.musicActive -> "منتظر پخش موزیک"
+                    !echo!!.cancelling -> "در حال تنظیم…"
+                    else -> "فعال، تأخیر ${echo!!.delayMs} ms، کاهش ${echo!!.erleDb.toInt()} dB"
+                },
+            )
 
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = onOpenLogs, modifier = Modifier.fillMaxWidth()) { Text("نمایش گزارش‌ها (لاگ)") }

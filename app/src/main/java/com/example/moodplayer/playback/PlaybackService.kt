@@ -9,7 +9,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
+import com.example.moodplayer.voice.echo.PlaybackReference
+import android.content.Context
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.moodplayer.MoodPlayerApp
@@ -32,7 +38,7 @@ class PlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class) // setMaxSeekToPreviousPositionMs
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this)
+        val player = ExoPlayer.Builder(this, MusicTapRenderersFactory(this))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -103,4 +109,18 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val TAG = "Playback"
     }
+}
+
+/** Adds a tee to the audio pipeline that copies the decoded music to the echo-canceller reference. */
+@OptIn(UnstableApi::class)
+private class MusicTapRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+    override fun buildAudioSink(
+        context: Context,
+        enableFloatOutput: Boolean,
+        enableAudioTrackPlaybackParams: Boolean,
+    ): AudioSink = DefaultAudioSink.Builder(context)
+        .setEnableFloatOutput(enableFloatOutput)
+        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+        .setAudioProcessors(arrayOf(TeeAudioProcessor(PlaybackReference)))
+        .build()
 }
