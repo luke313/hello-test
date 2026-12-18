@@ -19,6 +19,9 @@ enum class VoiceMode { PUSH_TO_TALK, WAKE_WORD }
 /** Which `MediaRecorder.AudioSource` the recognizer reads from. */
 enum class MicSource { VOICE_RECOGNITION, VOICE_COMMUNICATION }
 
+/** Order of the song list (and of the queue built from it). */
+enum class LibrarySort { TITLE, DATE_ADDED }
+
 data class Settings(
     val shuffle: Boolean = false,
     /** Media3 `Player.REPEAT_MODE_*` value. */
@@ -31,6 +34,7 @@ data class Settings(
     val echoCanceler: Boolean = true,
     /** Software echo canceller using the music being played as reference. */
     val musicEchoCanceller: Boolean = true,
+    val librarySort: LibrarySort = LibrarySort.TITLE,
 ) {
     companion object {
         const val DEFAULT_MIN_CONFIDENCE = 0.6f
@@ -47,6 +51,7 @@ class SettingsRepository(private val context: Context) {
         val micSource = stringPreferencesKey("mic_source")
         val echoCanceler = booleanPreferencesKey("echo_canceler")
         val musicAec = booleanPreferencesKey("music_aec")
+        val librarySort = stringPreferencesKey("library_sort")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
@@ -64,6 +69,8 @@ class SettingsRepository(private val context: Context) {
             ?: MicSource.VOICE_RECOGNITION,
         echoCanceler = this[Keys.echoCanceler] ?: true,
         musicEchoCanceller = this[Keys.musicAec] ?: true,
+        librarySort = this[Keys.librarySort]?.let { runCatching { LibrarySort.valueOf(it) }.getOrNull() }
+            ?: LibrarySort.TITLE,
     )
 
     suspend fun setShuffle(v: Boolean) = context.dataStore.edit { it[Keys.shuffle] = v }
@@ -74,4 +81,5 @@ class SettingsRepository(private val context: Context) {
     suspend fun setMicSource(v: MicSource) = context.dataStore.edit { it[Keys.micSource] = v.name }
     suspend fun setEchoCanceler(v: Boolean) = context.dataStore.edit { it[Keys.echoCanceler] = v }
     suspend fun setMusicEchoCanceller(v: Boolean) = context.dataStore.edit { it[Keys.musicAec] = v }
+    suspend fun setLibrarySort(v: LibrarySort) = context.dataStore.edit { it[Keys.librarySort] = v.name }
 }

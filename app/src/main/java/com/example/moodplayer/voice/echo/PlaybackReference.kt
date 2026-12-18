@@ -19,7 +19,9 @@ object PlaybackReference : TeeAudioProcessor.AudioBufferSink {
     val buffer = ReferenceBuffer(SAMPLE_RATE)
 
     /** Player volume (1.0 normally, lower while ducking) so the reference matches what is heard. */
-    @Volatile var playerVolume = 1f
+    var playerVolume: Float
+        get() = buffer.outputGain
+        set(v) { buffer.outputGain = v }
 
     private var channels = 0
     private var encoding = C.ENCODING_INVALID
@@ -45,7 +47,7 @@ object PlaybackReference : TeeAudioProcessor.AudioBufferSink {
         val frames = bb.remaining() / (bytesPerSample * ch)
         if (frames <= 0) return
         if (mono.size < frames) mono = FloatArray(frames)
-        val gain = playerVolume / ch
+        val gain = 1f / ch
         for (f in 0 until frames) {
             var sum = 0f
             for (c in 0 until ch) {

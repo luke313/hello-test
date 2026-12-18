@@ -19,6 +19,9 @@ interface EchoReference {
 
     /** True when the player wrote audio recently (music is playing). */
     fun isActive(nanos: Long): Boolean
+
+    /** Gain applied after the tap (player volume, e.g. 0.3 while ducking), as of now. */
+    val outputGain: Float get() = 1f
 }
 
 /** Thread-safe ring buffer + smoothed clock for the reference stream. */
@@ -32,6 +35,9 @@ class ReferenceBuffer(
     private var anchorNanos = 0L
     private var anchorPos = 0.0
     @Volatile private var lastWriteNanos = Long.MIN_VALUE
+
+    /** Player volume; applies to audio at the moment it is played, so it is read, not written. */
+    @Volatile override var outputGain = 1f
 
     /** Number of clock re-anchors (discontinuities: start, seek, pause/resume). For diagnostics. */
     @Volatile var reanchors = 0

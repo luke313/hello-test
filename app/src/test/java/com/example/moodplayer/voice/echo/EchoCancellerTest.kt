@@ -20,9 +20,19 @@ class EchoCancellerTest {
     private val nanosPerSample = 62_500L // 1e9 / 16000
 
     /** Reference provider whose write head runs [lead] samples ahead of the microphone. */
-    private class FakeReference(private val signal: FloatArray, private val lead: Int) : EchoReference {
+    private class FakeReference(
+        private val signal: FloatArray,
+        private val lead: Int,
+        private val jitterMs: Double = 0.0,
+    ) : EchoReference {
+        private val rnd = Random(5)
+        private var wobble = 0.0
         override val sampleRate = 16_000
-        override fun headAt(nanos: Long): Double = nanos / 62_500.0 + lead
+        override fun headAt(nanos: Long): Double {
+            // Real devices: the write-side clock wobbles by milliseconds (bursty AudioTrack writes).
+            wobble = 0.7 * wobble + 0.3 * rnd.nextGaussian() * jitterMs * 16
+            return nanos / 62_500.0 + lead + wobble
+        }
         override fun read(start: Long, out: FloatArray, len: Int) {
             for (i in 0 until len) {
                 val idx = start + i
@@ -74,7 +84,13 @@ class EchoCancellerTest {
 
     private class Result(val out: FloatArray, val mic: FloatArray, val echo: FloatArray, val speech: FloatArray, val canceller: EchoCanceller)
 
-    private fun simulate(config: EchoCanceller.Config, seconds: Int = 14, lead: Int = 3200, acoustic: Int = 2400): Result {
+    private fun simulate(
+        config: EchoCanceller.Config,
+        seconds: Int = 14,
+        lead: Int = 3200,
+        acoustic: Int = 2400,
+        jitterMs: Double = 0.0,
+    ): Result {
         val rnd = Random(42)
         val ref = music(seconds, rnd)
         val n = ref.size
@@ -92,7 +108,7 @@ class EchoCancellerTest {
         val sp = speech(n, 10 * rate, 12 * rate)
         val mic = FloatArray(n) { echo[it] + sp[it] + 0.002f * rnd.nextGaussian().toFloat() }
 
-        val canceller = EchoCanceller(FakeReference(ref, lead), config)
+        val canceller = EchoCanceller(FakeReference(ref, lead, jitterMs), config)
         val out = FloatArray(n)
         var outPos = 0
         val chunk = 1600
@@ -134,6 +150,14 @@ class EchoCancellerTest {
         val early = 10 * log10(energy(r.mic, 2 * rate, 4 * rate) / energy(r.out, 2 * rate, 4 * rate, latency))
         println("ERLE seconds 2-4: %.1f dB".format(early))
         assertTrue("slow start: $early dB", early > 15)
+    }
+
+    @Test fun toleratesReferenceClockJitter() {
+        val r = simulate(EchoCanceller.Config(), jitterMs = 10.0)
+        val from = 6 * rate; val to = 10 * rate
+        val erle = 10 * log10(energy(r.mic, from, to) / energy(r.out, from, to, latency))
+        println("ERLE with ±10 ms reference clock jitter: %.1f dB".format(erle))
+        assertTrue("jitter breaks cancellation: $erle dB", erle > 25)
     }
 
     @Test fun linearFilterAloneReducesEcho() {

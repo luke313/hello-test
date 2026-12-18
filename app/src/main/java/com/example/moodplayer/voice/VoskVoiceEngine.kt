@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.example.moodplayer.voice.echo.EchoCanceller
+import com.example.moodplayer.voice.echo.EchoDumpRecorder
 import com.example.moodplayer.voice.echo.PlaybackReference
 import org.json.JSONObject
 import org.vosk.Model
@@ -43,6 +44,16 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
 
     private val _echoStats = MutableStateFlow<EchoCanceller.Stats?>(null)
     override val echoStats: StateFlow<EchoCanceller.Stats?> = _echoStats.asStateFlow()
+
+    @Volatile private var pendingDump: EchoDumpRecorder? = null
+    @Volatile private var softwareAecActive = false
+
+    override fun recordEchoDump(seconds: Int): Boolean {
+        if (!softwareAecActive) return false
+        pendingDump = EchoDumpRecorder(java.io.File(context.filesDir, "aec-dump"), seconds)
+        AppLog.i(TAG, "Echo dump requested: $seconds s")
+        return true
+    }
 
     @Volatile private var model: Model? = null
     private val loadMutex = Mutex()
@@ -122,7 +133,9 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
         }
 
         val effects = mutableListOf<AudioEffect>()
-        if (audio.useEffects) {
+        // The platform noise suppressor / echo canceller are non-linear and time-varying; in front of
+        // our linear echo canceller they make the echo path unlearnable, so they are skipped then.
+        if (audio.useEffects && !audio.softwareAec) {
             if (echoCancelerAvailable) safeCreate { AcousticEchoCanceler.create(record.audioSessionId) }?.let { effects += it }
             if (noiseSuppressorAvailable) safeCreate { NoiseSuppressor.create(record.audioSessionId) }?.let { effects += it }
             effects.forEach { runCatching { it.enabled = true } }
@@ -163,6 +176,8 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
         val buffer = ShortArray(SAMPLE_RATE / 10) // 100 ms
         val cleaned = ShortArray(buffer.size + 1024)
         var lastStatsLog = 0L
+        var dump: EchoDumpRecorder? = null
+        softwareAecActive = canceller != null
         var lastPartial = ""
         fun running() = session.get() == id
         try {
@@ -179,16 +194,26 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
                 var audio = buffer
                 var count = n
                 if (canceller != null) {
+                    pendingDump?.let { d ->
+                        pendingDump = null
+                        dump?.finish()
+                        dump = d
+                        canceller.debugSink = d
+                    }
+                    if (dump?.finished == true) { canceller.debugSink = null; dump = null }
                     count = canceller.process(buffer, n, now, cleaned)
                     audio = cleaned
                     val st = canceller.stats
                     _echoStats.value = st
                     if (now - lastStatsLog > 5_000_000_000L) {
                         lastStatsLog = now
+                        canceller.resetJitterStat()
                         AppLog.i(
                             TAG,
                             "Echo canceller: music=${st.musicActive} cancelling=${st.cancelling} " +
-                                "delay=${st.delayMs ?: "?"}ms ERLE=${"%.1f".format(java.util.Locale.US, st.erleDb)}dB",
+                                "delay=${st.delayMs ?: "?"}ms ERLE=${"%.1f".format(java.util.Locale.US, st.erleDb)}dB " +
+                                "clockDev=${"%.1f".format(java.util.Locale.US, st.clockJitterMs)}ms peak=${"%.1f".format(java.util.Locale.US, st.delayPeak)} " +
+                                "realigns=${st.realigns}",
                         )
                     }
                     if (count == 0) continue
@@ -213,6 +238,8 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
             effects.forEach { runCatching { it.release() } }
             recognizer.close()
             _echoStats.value = null
+            softwareAecActive = false
+            dump?.finish()
         }
     }
 

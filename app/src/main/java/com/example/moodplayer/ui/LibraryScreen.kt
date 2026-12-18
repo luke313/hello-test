@@ -2,7 +2,6 @@ package com.example.moodplayer.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -29,7 +28,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.moodplayer.data.LibrarySort
 import com.example.moodplayer.data.VoiceMode
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Row
 import com.example.moodplayer.voice.CommandVocabulary
 
 @Composable
@@ -72,12 +76,28 @@ fun LibraryScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         )
         if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-        Text(
-            if (query.isEmpty()) "${all.size} آهنگ" else "${tracks.size} از ${all.size} آهنگ",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (query.isEmpty()) "${all.size} آهنگ" else "${tracks.size} از ${all.size} آهنگ",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            FilterChip(
+                selected = settings.librarySort == LibrarySort.TITLE,
+                onClick = { vm.setLibrarySort(LibrarySort.TITLE) },
+                label = { Text("الفبایی") },
+            )
+            Spacer(Modifier.width(8.dp))
+            FilterChip(
+                selected = settings.librarySort == LibrarySort.DATE_ADDED,
+                onClick = { vm.setLibrarySort(LibrarySort.DATE_ADDED) },
+                label = { Text("جدیدترین") },
+            )
+        }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (tracks.isEmpty() && scannedOnce && !scanning) {

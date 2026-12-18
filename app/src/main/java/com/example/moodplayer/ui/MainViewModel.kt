@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.moodplayer.MoodPlayerApp
+import com.example.moodplayer.data.LibrarySort
 import com.example.moodplayer.data.MicSource
 import com.example.moodplayer.data.QueueRequest
 import com.example.moodplayer.data.Settings
@@ -64,6 +65,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 delay(500)
             }
         }
+        viewModelScope.launch { settings.collect { graph.tracks.setSort(it.librarySort) } }
         // Load the speech model in the background so the first mic press is fast.
         viewModelScope.launch { graph.voiceEngine.ensureModel() }
     }
@@ -151,11 +153,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setMinConfidence(v: Float) { viewModelScope.launch { graph.settings.setMinConfidence(v) } }
     fun setMicSource(v: MicSource) { viewModelScope.launch { graph.settings.setMicSource(v) } }
     fun setEchoCanceler(v: Boolean) { viewModelScope.launch { graph.settings.setEchoCanceler(v) } }
+    fun setLibrarySort(v: LibrarySort) { viewModelScope.launch { graph.settings.setLibrarySort(v) } }
+    fun recordEchoDump() = graph.voiceEngine.recordEchoDump(DUMP_SECONDS)
     fun setMusicEchoCanceller(v: Boolean) { viewModelScope.launch { graph.settings.setMusicEchoCanceller(v) } }
     val echoStats = graph.voiceEngine.echoStats
 
     fun clearCrash() {
         CrashHandler.clear(getApplication())
         _crashReport.value = null
+    }
+
+    companion object {
+        const val DUMP_SECONDS = 20
     }
 }

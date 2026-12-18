@@ -48,20 +48,20 @@ class CommandParserTest {
     @Test fun nothingMatches() = check(null, "", "[unk]", "سلام", "hello", "صدا", "آهنگ", "کن")
 
     @Test fun wakeAlone() {
-        val m = parser.parseWake("مود پلیر")
+        val m = parser.parseWake("سیمرغ")
         assertTrue(m.wakeHeard)
         assertNull(m.command)
     }
 
     @Test fun wakeWithCommand() {
-        assertEquals(WakeMatch(true, NEXT), parser.parseWake("مود پلیر بعدی"))
-        assertEquals(WakeMatch(true, VOLUME_DOWN), parser.parseWake("[unk] مود پلیر صدا رو کم کن"))
+        assertEquals(WakeMatch(true, NEXT), parser.parseWake("سیمرغ بعدی"))
+        assertEquals(WakeMatch(true, VOLUME_DOWN), parser.parseWake("[unk] سیمرغ صدا رو کم کن"))
         assertEquals(WakeMatch(true, PAUSE), parser.parseWake("مود  پلير  توقف"))
     }
 
     @Test fun commandBeforeWakeIsIgnored() {
         // Only words after the wake phrase count, so music lyrics before it cannot trigger.
-        assertEquals(WakeMatch(true, null), parser.parseWake("بعدی مود پلیر"))
+        assertEquals(WakeMatch(true, null), parser.parseWake("بعدی سیمرغ"))
     }
 
     @Test fun noWake() {
@@ -80,7 +80,7 @@ class CommandParserTest {
         val json = CommandVocabulary.grammarJson(includeWake = true)
         assertTrue(json.startsWith("[\"") && json.endsWith("\"]"))
         assertTrue(json.contains("\"[unk]\""))
-        assertTrue(json.contains("\"مود پلیر بعدی\""))
-        assertFalse(CommandVocabulary.grammarJson(includeWake = false).contains("مود پلیر"))
+        assertTrue(json.contains("\"سیمرغ بعدی\""))
+        assertFalse(CommandVocabulary.grammarJson(includeWake = false).contains("سیمرغ"))
     }
 }

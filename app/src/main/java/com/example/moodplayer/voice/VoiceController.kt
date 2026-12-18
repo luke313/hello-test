@@ -57,6 +57,8 @@ class VoiceController(
     private val _feedback = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
     val feedback: SharedFlow<Boolean> = _feedback.asSharedFlow()
 
+    private var earlyDucked = false
+    private var earlyDuckJob: Job? = null
     private var timeoutJob: Job? = null
     private var tone: ToneGenerator? = null
 
@@ -118,7 +120,7 @@ class VoiceController(
             CommandVocabulary.grammarJson(includeWake = true),
             AudioConfig(s.micSource, s.echoCanceler, s.musicEchoCanceller),
             object : RecognitionListener {
-                override fun onPartial(text: String) = post { _state.update { it.copy(partial = text) } }
+                override fun onPartial(text: String) = post { onWakePartial(text) }
                 override fun onResult(result: Recognition) = post { onWakeResult(result, s.minConfidence) }
                 override fun onError(message: String) = post { fail("خطای میکروفون: $message") }
             },
@@ -135,8 +137,41 @@ class VoiceController(
         return true
     }
 
+    /**
+     * Ducks the music as soon as the wake word appears in the partial result, so the command
+     * that follows is spoken over quiet music (much easier to recognize).
+     */
+    private fun onWakePartial(text: String) {
+        _state.update { it.copy(partial = text) }
+        if (_state.value.mode != ListenMode.WAKE_WORD || earlyDucked || _state.value.awaitingCommand) return
+        if (!parser.parseWake(text).wakeHeard) return
+        earlyDucked = true
+        executor.duck()
+        AppLog.i(TAG, "Wake word in partial result, music ducked")
+        earlyDuckJob?.cancel()
+        earlyDuckJob = scope.launch {
+            delay(EARLY_DUCK_MAX_MS) // safety net if no final result arrives
+            releaseEarlyDuck()
+        }
+    }
+
+    private fun releaseEarlyDuck() {
+        earlyDuckJob?.cancel()
+        if (!earlyDucked) return
+        earlyDucked = false
+        if (!_state.value.awaitingCommand) executor.unduck()
+    }
+
     private fun onWakeResult(r: Recognition, minConfidence: Float) {
         if (_state.value.mode != ListenMode.WAKE_WORD) return
+        try {
+            handleWakeResult(r, minConfidence)
+        } finally {
+            releaseEarlyDuck()
+        }
+    }
+
+    private fun handleWakeResult(r: Recognition, minConfidence: Float) {
         _state.update { it.copy(partial = "", lastHeard = r.text, lastConfidence = r.confidence) }
 
         if (_state.value.awaitingCommand) {
@@ -180,6 +215,8 @@ class VoiceController(
 
     fun stop() {
         timeoutJob?.cancel()
+        earlyDuckJob?.cancel()
+        if (earlyDucked) { earlyDucked = false; executor.unduck() }
         engine.stop()
         if (_state.value.awaitingCommand) executor.unduck()
         if (_state.value.mode != null) AppLog.i(TAG, "Listening stopped")
@@ -263,6 +300,7 @@ class VoiceController(
         private const val MSG_LISTENING = "در حال شنیدن…"
         const val PTT_TIMEOUT_MS = 7_000L
         const val WAKE_COMMAND_WINDOW_MS = 3_500L
+        const val EARLY_DUCK_MAX_MS = 6_000L
 
         private fun fmt(f: Float) = String.format(java.util.Locale.US, "%.2f", f)
         private fun percent(f: Float) = "${(f * 100).toInt()}٪"

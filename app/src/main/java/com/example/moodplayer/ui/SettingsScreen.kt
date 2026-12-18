@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,7 +96,22 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenLogs: () -> Unit
                 Text("حذف صدای موزیک از میکروفون (نرم‌افزاری)", Modifier.weight(1f))
                 Switch(checked = settings.musicEchoCanceller, onCheckedChange = vm::setMusicEchoCanceller)
             }
-            Hint("صدای آهنگی که خود برنامه پخش می‌کند از صدای میکروفون کم می‌شود تا فرمان شما بهتر شنیده شود. چند ثانیه بعد از شروع آهنگ به حداکثر دقت می‌رسد.")
+            Hint("صدای آهنگی که خود برنامه پخش می‌کند از صدای میکروفون کم می‌شود تا فرمان شما بهتر شنیده شود. چند ثانیه بعد از شروع آهنگ به حداکثر دقت می‌رسد. وقتی روشن است، حذف اکوی سخت‌افزاری گوشی خودکار خاموش می‌شود.")
+            if (settings.musicEchoCanceller) {
+                var dumpMessage by remember { mutableStateOf<String?>(null) }
+                OutlinedButton(
+                    onClick = {
+                        dumpMessage = if (vm.recordEchoDump()) {
+                            "در حال ضبط ${MainViewModel.DUMP_SECONDS} ثانیه… در این مدت آهنگ پخش شود و چند فرمان بگویید."
+                        } else {
+                            "اول گوش دادن را روشن کنید (بیدارباش یا دکمهٔ میکروفون)، بعد دوباره بزنید."
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("ضبط ۲۰ ثانیه برای عیب‌یابی حذف صدا") }
+                dumpMessage?.let { Hint(it) }
+                Hint("فایل فقط روی خود گوشی ذخیره می‌شود و فقط با کابل و حالت برنامه‌نویس قابل برداشتن است.")
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("حذف اکو و نویز سخت‌افزاری گوشی (در صورت پشتیبانی)", Modifier.weight(1f))
                 Switch(checked = settings.echoCanceler, onCheckedChange = vm::setEchoCanceler)

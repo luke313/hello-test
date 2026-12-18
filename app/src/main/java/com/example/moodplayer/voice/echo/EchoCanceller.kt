@@ -49,7 +49,19 @@ class EchoCanceller(
         val delayMs: Int?,
         /** Echo return loss enhancement of the whole chain (mic energy / output energy), dB. */
         val erleDb: Float,
+        /** Largest deviation of the reference clock from the frozen alignment, ms (diagnostics). */
+        val clockJitterMs: Float = 0f,
+        /** Strength of the last delay-estimate peak (peak / RMS of the correlation). */
+        val delayPeak: Float = 0f,
+        val realigns: Int = 0,
     )
+
+    /** Receives every processed block: raw mic, reference at zero extra delay, cleaned output. */
+    fun interface DebugSink {
+        fun onBlock(mic: FloatArray, refAligned: FloatArray, out: FloatArray)
+    }
+
+    @Volatile var debugSink: DebugSink? = null
 
     private val n = config.blockSize
     private val m = 2 * n
@@ -74,6 +86,11 @@ class EchoCanceller(
     private var samplesSinceEstimate = 0
     private val refSegment = FloatArray(HISTORY + maxDelaySamples)
     private var delaySamples = -1
+    private var deviationReads = 0
+    private var maxDeviation = 0.0
+    private var realigns = 0
+    private val refAligned = FloatArray(n)
+    private val zeros = FloatArray(n)
 
     // ---- adaptive filters (frequency domain, full complex spectra of size m)
     private val xTime = FloatArray(m)
@@ -149,22 +166,48 @@ class EchoCanceller(
         val head = reference.headAt(endNanos)
         if (head.isNaN()) return
         val raw = head - micEnd
-        if (offset.isNaN() || abs(raw - offset) > rate * 0.1) {
-            // Discontinuity (start, seek, pause/resume): re-learn the alignment.
+        if (offset.isNaN()) {
             offset = raw
             resetDelay()
+            return
+        }
+        // The alignment stays frozen: even a few samples of wobble prevent the adaptive filter from
+        // converging. Real drift is tracked by the delay estimator; only a clear jump (seek,
+        // pause/resume), confirmed over 3 reads, re-learns it.
+        val dev = abs(raw - offset)
+        if (dev > maxDeviation) maxDeviation = dev
+        if (dev > rate * 0.08) {
+            if (++deviationReads >= 3) {
+                offset = raw
+                deviationReads = 0
+                realigns++
+                resetDelay()
+            }
         } else {
-            offset += 0.05 * (raw - offset)
+            deviationReads = 0
         }
     }
 
+    private var emitDebugAfter = false
+
     private fun processBlock(endIndex: Long) {
+        emitDebugAfter = false
+        processBlockInner(endIndex)
+        if (emitDebugAfter) debugSink?.onBlock(inBlock, refAligned, outBlock)
+    }
+
+    private fun processBlockInner(endIndex: Long) {
         if (!musicActive) {
             emit(inBlock, null)
+            debugSink?.onBlock(inBlock, zeros, outBlock)
             publishStats(cancelling = false)
             return
         }
         val refEnd = (endIndex + offset).roundToLong()
+        debugSink?.let {
+            reference.read(refEnd - n, refAligned, n)
+            emitDebugAfter = true
+        }
 
         System.arraycopy(micHistory, n, micHistory, 0, HISTORY - n)
         System.arraycopy(inBlock, 0, micHistory, HISTORY - n, n)
@@ -189,6 +232,8 @@ class EchoCanceller(
 
         val lead = (delaySamples - config.delayMarginSamples).coerceAtLeast(0).toLong()
         reference.read(refEnd - lead - n, xNew, n)
+        val g = reference.outputGain
+        if (g != 1f) for (i in 0 until n) xNew[i] *= g
         cancelLinear(inBlock, xNew)
         emit(ef, yf)
         publishStats(cancelling = true)
@@ -391,6 +436,9 @@ class EchoCanceller(
         sEd = 0.0; sEb = 0.0; sEf = 0.0
     }
 
+    /** Resets the max clock deviation shown in [stats] (called after each diagnostics log line). */
+    fun resetJitterStat() { maxDeviation = 0.0 }
+
     private fun publishStats(cancelling: Boolean) {
         val erle = if (cancelling) (10 * log10(sIn / sOut)).toFloat() else 0f
         stats = Stats(
@@ -398,6 +446,9 @@ class EchoCanceller(
             musicActive = musicActive,
             delayMs = if (delaySamples >= 0) delaySamples * 1000 / rate else null,
             erleDb = erle,
+            clockJitterMs = (maxDeviation * 1000 / rate).toFloat(),
+            delayPeak = estimator.lastPeakToRms,
+            realigns = realigns,
         )
     }
 

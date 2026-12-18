@@ -11,6 +11,8 @@ data class Track(
     val artist: String?,
     val durationMs: Long,
     val albumId: Long,
+    /** When the file was added to the device (MediaStore DATE_ADDED, seconds). */
+    val dateAddedSec: Long = 0,
 ) {
     val mediaId: String get() = id.toString()
 }

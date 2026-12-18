@@ -47,4 +47,10 @@ interface VoiceEngine {
     fun start(grammarJson: String, audio: AudioConfig, listener: RecognitionListener): Boolean
 
     fun stop()
+
+    /**
+     * Records the next [seconds] of echo-canceller audio to private storage for diagnosis.
+     * Returns false when not listening with the software echo canceller.
+     */
+    fun recordEchoDump(seconds: Int): Boolean
 }

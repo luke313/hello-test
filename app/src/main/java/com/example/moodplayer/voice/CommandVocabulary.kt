@@ -18,7 +18,7 @@ object CommandVocabulary {
      * Wake phrase for hands-free mode: the app name. Both words are in the model and "پلیر" is
      * rare in Persian lyrics, which keeps false triggers from the music itself low.
      */
-    const val WAKE_PHRASE = "مود پلیر"
+    const val WAKE_PHRASE = "سیمرغ"
 
     val phrases: Map<VoiceCommand, List<String>> = linkedMapOf(
         VoiceCommand.NEXT to listOf(

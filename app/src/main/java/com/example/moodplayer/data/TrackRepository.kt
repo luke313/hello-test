@@ -15,6 +15,9 @@ import java.util.Locale
 /** Reads the on-device music library from MediaStore. */
 class TrackRepository(private val context: Context) {
 
+    private var scanned: List<Track> = emptyList()
+    @Volatile private var sort = LibrarySort.TITLE
+
     private val _tracks = MutableStateFlow<List<Track>>(emptyList())
     val tracks: StateFlow<List<Track>> = _tracks.asStateFlow()
 
@@ -31,8 +34,25 @@ class TrackRepository(private val context: Context) {
             emptyList()
         }
         AppLog.i(TAG, "Library scan: ${result.size} tracks in ${System.currentTimeMillis() - started} ms")
-        _tracks.value = result
-        result
+        scanned = result
+        _tracks.value = sorted(result)
+        _tracks.value
+    }
+
+    /** Changes the order of [tracks] (and therefore of new playback queues). */
+    fun setSort(value: LibrarySort) {
+        if (value == sort) return
+        sort = value
+        _tracks.value = sorted(scanned)
+    }
+
+    private fun sorted(list: List<Track>): List<Track> {
+        val collator = Collator.getInstance(Locale("fa"))
+        val byTitle = Comparator<Track> { a, b -> collator.compare(a.title, b.title) }
+        return when (sort) {
+            LibrarySort.TITLE -> list.sortedWith(byTitle)
+            LibrarySort.DATE_ADDED -> list.sortedWith(compareByDescending<Track> { it.dateAddedSec }.then(byTitle))
+        }
     }
 
     private fun query(): List<Track> {
@@ -44,6 +64,7 @@ class TrackRepository(private val context: Context) {
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.DATE_ADDED,
         )
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
         val list = ArrayList<Track>()
@@ -54,6 +75,7 @@ class TrackRepository(private val context: Context) {
             val durCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val albumCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
             val nameCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            val dateCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
                 val fileName = c.getString(nameCol).orEmpty()
@@ -64,11 +86,11 @@ class TrackRepository(private val context: Context) {
                     artist = cleanArtist(c.getString(artistCol)),
                     durationMs = c.getLong(durCol),
                     albumId = c.getLong(albumCol),
+                    dateAddedSec = c.getLong(dateCol),
                 )
             }
         }
-        val collator = Collator.getInstance(Locale("fa"))
-        return list.sortedWith { a, b -> collator.compare(a.title, b.title) }
+        return list
     }
 
     companion object {
