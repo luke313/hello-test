@@ -80,6 +80,13 @@ jobs:
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
           SIZE=$(du -h "$APK" | cut -f1)
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          CERT=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'SHA-256 digest' | awk '{print $NF}')
+          EXPECTED=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "APK signer SHA-256: $CERT (expected from debug.keystore: $EXPECTED)"
+          if [ "$CERT" != "$EXPECTED" ]; then
+            echo "::error::APK is not signed with the committed debug.keystore"; exit 1
+          fi
           {
             echo "## MoodPlayer debug APK"
             echo ""
@@ -88,6 +95,7 @@ jobs:
             echo "| Commit | \`${SHORT_SHA}\` |"
             echo "| Version | 0.1.${GITHUB_RUN_NUMBER} (code ${GITHUB_RUN_NUMBER}) |"
             echo "| APK size | ${SIZE} |"
+            echo "| Signing cert SHA-256 | \`${CERT}\` (fixed debug.keystore ✓) |"
             echo "| Artifact | \`moodplayer-debug-${SHORT_SHA}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
