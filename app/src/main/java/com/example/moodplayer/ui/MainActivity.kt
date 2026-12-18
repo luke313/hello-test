@@ -55,7 +55,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.moodplayer.diag.AppLog
 
@@ -106,6 +109,14 @@ private fun AppRoot(vm: MainViewModel) {
         onPauseOrDispose { }
     }
 
+    // --- wake word: auto-start whenever the UI is visible and the mode is on ---
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            vm.settings.collect { vm.autoStartWakeWordIfEnabled(context.granted(Manifest.permission.RECORD_AUDIO)) }
+        }
+    }
+
     // --- microphone permission, asked on first mic use with a rationale ---
     var micRationaleFor by remember { mutableStateOf<MicAction?>(null) }
     var pendingMic by remember { mutableStateOf<MicAction?>(null) }
@@ -117,7 +128,7 @@ private fun AppRoot(vm: MainViewModel) {
         if (ok) {
             when (action) {
                 MicAction.PUSH_TO_TALK -> vm.onMicPressed()
-                MicAction.START_WAKE -> vm.startWakeService()
+                MicAction.START_WAKE -> vm.enableWakeWord()
                 null -> Unit
             }
         } else {
@@ -128,7 +139,7 @@ private fun AppRoot(vm: MainViewModel) {
         if (context.granted(Manifest.permission.RECORD_AUDIO)) {
             when (action) {
                 MicAction.PUSH_TO_TALK -> vm.onMicPressed()
-                MicAction.START_WAKE -> vm.startWakeService()
+                MicAction.START_WAKE -> vm.enableWakeWord()
             }
         } else {
             micRationaleFor = action
@@ -173,6 +184,7 @@ private fun AppRoot(vm: MainViewModel) {
                 onOpenSettings = { screen = Screen.SETTINGS },
                 onOpenLogs = { screen = Screen.LOGS },
                 onMic = onMic,
+                onWakeToggle = { on -> if (on) withMic(MicAction.START_WAKE) else vm.disableWakeWord() },
             )
             Screen.NOW_PLAYING -> NowPlayingScreen(vm, onBack = { screen = Screen.LIBRARY }, onMic = onMic)
             Screen.SETTINGS -> SettingsScreen(

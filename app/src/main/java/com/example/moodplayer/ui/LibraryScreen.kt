@@ -2,6 +2,7 @@ package com.example.moodplayer.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,6 +20,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.moodplayer.data.VoiceMode
+import com.example.moodplayer.voice.CommandVocabulary
 
 @Composable
 fun LibraryScreen(
@@ -35,6 +39,7 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit,
     onMic: () -> Unit,
+    onWakeToggle: (Boolean) -> Unit,
 ) {
     val tracks by vm.filtered.collectAsStateWithLifecycle()
     val all by vm.tracks.collectAsStateWithLifecycle()
@@ -43,6 +48,8 @@ fun LibraryScreen(
     val scannedOnce by vm.scannedOnce.collectAsStateWithLifecycle()
     val player by vm.player.collectAsStateWithLifecycle()
     val voice by vm.voice.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val wakeRunning by vm.wakeServiceRunning.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(title = "مود پلیر", onBack = null) {
@@ -89,6 +96,11 @@ fun LibraryScreen(
             }
         }
         HorizontalDivider()
+        WakeWordToggle(
+            enabled = settings.voiceMode == VoiceMode.WAKE_WORD,
+            listening = wakeRunning,
+            onToggle = onWakeToggle,
+        )
         VoiceStatusLine(voice)
         MiniPlayer(
             state = player,
@@ -98,5 +110,28 @@ fun LibraryScreen(
             onNext = vm::next,
             onMic = onMic,
         )
+    }
+}
+
+/** Hands-free switch: "say the wake phrase, then a command", also with the screen locked. */
+@Composable
+private fun WakeWordToggle(enabled: Boolean, listening: Boolean, onToggle: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("بیدارباش «${CommandVocabulary.WAKE_PHRASE}»", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                when {
+                    enabled && listening -> "در حال گوش دادن؛ حتی با صفحهٔ قفل"
+                    enabled -> "در حال راه‌اندازی…"
+                    else -> "خاموش"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (enabled && listening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = enabled, onCheckedChange = onToggle)
     }
 }

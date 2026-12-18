@@ -40,8 +40,13 @@ class WakeWordService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            AppLog.i(TAG, "Stop requested from notification")
-            stopSelf()
+            AppLog.i(TAG, "Stop requested from notification: turning wake-word mode off")
+            // An explicit stop means "off": otherwise opening the app would auto-start it again.
+            val settings = (application as MoodPlayerApp).graph.settings
+            scope.launch {
+                settings.setVoiceMode(com.example.moodplayer.data.VoiceMode.PUSH_TO_TALK)
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         try {

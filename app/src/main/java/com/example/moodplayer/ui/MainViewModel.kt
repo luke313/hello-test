@@ -123,6 +123,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun startWakeService() = WakeWordService.start(getApplication())
     fun stopWakeService() = WakeWordService.stop(getApplication())
 
+    /** Turns wake-word mode on (remembered) and starts listening. Call only while the UI is visible. */
+    fun enableWakeWord() {
+        viewModelScope.launch { graph.settings.setVoiceMode(VoiceMode.WAKE_WORD) }
+        if (!WakeWordService.running.value) startWakeService()
+    }
+
+    /** Back to push-to-talk; stops background listening. */
+    fun disableWakeWord() = setVoiceMode(VoiceMode.PUSH_TO_TALK)
+
+    /**
+     * Called while the UI is visible: restarts wake-word listening if the mode is on and it is not
+     * running (e.g. after MIUI killed it or after a reboot). Android forbids starting a microphone
+     * foreground service from the background, so this is the only safe place to auto-start it.
+     */
+    fun autoStartWakeWordIfEnabled(micGranted: Boolean) {
+        if (micGranted && settings.value.voiceMode == VoiceMode.WAKE_WORD && !WakeWordService.running.value) {
+            AppLog.i("WakeService", "Auto-starting wake-word listening (mode is on)")
+            startWakeService()
+        }
+    }
+
     fun setVoiceMode(mode: VoiceMode) {
         viewModelScope.launch { graph.settings.setVoiceMode(mode) }
         if (mode == VoiceMode.PUSH_TO_TALK) stopWakeService()
