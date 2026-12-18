@@ -56,7 +56,7 @@ class CommandParserTest {
     @Test fun wakeWithCommand() {
         assertEquals(WakeMatch(true, NEXT), parser.parseWake("سیمرغ بعدی"))
         assertEquals(WakeMatch(true, VOLUME_DOWN), parser.parseWake("[unk] سیمرغ صدا رو کم کن"))
-        assertEquals(WakeMatch(true, PAUSE), parser.parseWake("مود  پلير  توقف"))
+        assertEquals(WakeMatch(true, PAUSE), parser.parseWake("  سيمرغ  توقف "))
     }
 
     @Test fun commandBeforeWakeIsIgnored() {
