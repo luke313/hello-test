@@ -16,7 +16,8 @@ class PlayerCommandExecutor(
     override fun execute(command: VoiceCommand) {
         when (command) {
             VoiceCommand.NEXT -> player.next()
-            VoiceCommand.PREVIOUS -> player.previous()
+            // Saying "previous" means the previous song, never "restart this one".
+            VoiceCommand.PREVIOUS -> player.previousTrack()
             VoiceCommand.PAUSE -> player.pause()
             VoiceCommand.PLAY -> player.play()
             VoiceCommand.SHUFFLE_ON -> player.setShuffle(true)

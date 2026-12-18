@@ -123,12 +123,17 @@ class EchoCancellerTest {
         val delay = r.canceller.stats.delayMs
         println("Estimated delay: $delay ms (true 350 ms)")
         assertTrue("delay not found", delay != null)
-        assertEquals(350.0, delay!!.toDouble(), 33.0)
+        assertEquals(350.0, delay!!.toDouble(), 5.0)
 
         val from = 6 * rate; val to = 10 * rate
         val erle = 10 * log10(energy(r.mic, from, to) / energy(r.out, from, to, latency))
         println("ERLE (linear + residual suppression), music only: %.1f dB".format(erle))
-        assertTrue("ERLE too low: $erle dB", erle > 15)
+        assertTrue("ERLE too low: $erle dB", erle > 25)
+
+        // Rhythmic music must not fool the delay estimator: cancellation already works early.
+        val early = 10 * log10(energy(r.mic, 2 * rate, 4 * rate) / energy(r.out, 2 * rate, 4 * rate, latency))
+        println("ERLE seconds 2-4: %.1f dB".format(early))
+        assertTrue("slow start: $early dB", early > 15)
     }
 
     @Test fun linearFilterAloneReducesEcho() {
@@ -136,7 +141,7 @@ class EchoCancellerTest {
         val from = 6 * rate; val to = 10 * rate
         val erle = 10 * log10(energy(r.mic, from, to) / energy(r.out, from, to, latency))
         println("ERLE (linear only), music only: %.1f dB".format(erle))
-        assertTrue("linear ERLE too low: $erle dB", erle > 8)
+        assertTrue("linear ERLE too low: $erle dB", erle > 15)
     }
 
     @Test fun keepsNearEndSpeech() {

@@ -120,6 +120,12 @@ class PlayerConnection(private val context: Context) {
     /** Restarts the track when >3 s in, otherwise previous (see PlaybackService). */
     fun previous() { controller?.seekToPrevious() }
 
+    /** Always the previous song (wraps with repeat-all; restarts the first song otherwise). */
+    fun previousTrack() {
+        val c = controller ?: return
+        if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem() else c.seekTo(0)
+    }
+
     fun seekTo(ms: Long) { controller?.seekTo(ms) }
     fun setShuffle(on: Boolean) { controller?.shuffleModeEnabled = on }
     fun toggleShuffle() { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }

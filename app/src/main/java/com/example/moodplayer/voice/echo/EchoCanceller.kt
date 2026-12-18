@@ -13,9 +13,8 @@ import kotlin.math.sqrt
  * The far-end reference is the exact PCM the player renders ([EchoReference]). Pipeline per
  * 16 ms block (16 kHz):
  *  1. Clock alignment: maps microphone sample indices to reference indices.
- *  2. Delay estimation: cross-correlates log-energy envelopes of mic and reference (16 ms
- *     resolution, up to [Config.maxDelayMs]); the adaptive filter then only has to model the
- *     short speaker->mic path around that delay.
+ *  2. Delay estimation: GCC-PHAT ([DelayEstimator]) up to [Config.maxDelayMs]; the adaptive
+ *     filter then only has to model the short speaker->mic path around that delay.
  *  3. Linear AEC: partitioned-block frequency-domain NLMS (MDF) with a background filter that
  *     always adapts and a foreground filter that is used for output and only updated when the
  *     background is clearly better (robust against the user's voice, i.e. double talk).
@@ -32,15 +31,15 @@ class EchoCanceller(
         val blockSize: Int = 256,
         /** Filter length = partitions * blockSize (16 * 16 ms = 256 ms around the delay). */
         val partitions: Int = 16,
-        val stepSize: Float = 0.5f,
+        val stepSize: Float = 0.7f,
         val residualSuppression: Boolean = true,
         /** Echo estimate over-subtraction factor for the residual suppressor. */
         val suppressionStrength: Float = 1.5f,
         /** Gain floor of the residual suppressor (0.15 ≈ -16 dB): keeps speech natural for ASR. */
         val suppressionFloor: Float = 0.15f,
         val maxDelayMs: Int = 1_500,
-        /** The filter starts this many blocks before the estimated delay (covers estimation error). */
-        val delayMarginBlocks: Int = 4,
+        /** The filter starts this many samples before the estimated delay (32 ms). */
+        val delayMarginSamples: Int = 512,
     )
 
     data class Stats(
@@ -67,16 +66,14 @@ class EchoCanceller(
     private var outRead = 0
     private var outCount = 0
 
-    // ---- delay estimation (log-energy envelopes, one value per block)
-    private val envSize = 250
-    private val micEnv = FloatArray(envSize)
-    private val refEnv = FloatArray(envSize)
-    private var envTotal = 0L
-    private var blocksSinceEstimate = 0
-    private val maxLag = config.maxDelayMs * rate / 1000 / n
-    private var delayBlocks = -1
-    private var candidate = -1
-    private var candidateHits = 0
+    // ---- delay estimation (GCC-PHAT on the last ~2 s, every 0.5 s)
+    private val maxDelaySamples = config.maxDelayMs * rate / 1000
+    private val estimator = DelayEstimator(maxDelaySamples)
+    private val micHistory = FloatArray(HISTORY)
+    private var micHistoryLen = 0
+    private var samplesSinceEstimate = 0
+    private val refSegment = FloatArray(HISTORY + maxDelaySamples)
+    private var delaySamples = -1
 
     // ---- adaptive filters (frequency domain, full complex spectra of size m)
     private val xTime = FloatArray(m)
@@ -169,20 +166,28 @@ class EchoCanceller(
         }
         val refEnd = (endIndex + offset).roundToLong()
 
-        // Envelope history for delay estimation (reference taken at zero extra delay).
-        reference.read(refEnd - n, tmp, n)
-        pushEnvelope(energy(inBlock), energy(tmp))
-        if (++blocksSinceEstimate >= ESTIMATE_EVERY_BLOCKS) {
-            blocksSinceEstimate = 0
-            estimateDelay()
+        System.arraycopy(micHistory, n, micHistory, 0, HISTORY - n)
+        System.arraycopy(inBlock, 0, micHistory, HISTORY - n, n)
+        micHistoryLen = minOf(HISTORY, micHistoryLen + n)
+        samplesSinceEstimate += n
+        if (micHistoryLen >= FIRST_ESTIMATE && samplesSinceEstimate >= ESTIMATE_EVERY) {
+            samplesSinceEstimate = 0
+            val micLen = micHistoryLen - micHistoryLen % 4
+            val refLen = micLen + maxDelaySamples
+            reference.read(refEnd - refLen, refSegment, refLen)
+            val d = estimator.estimate(micHistory, HISTORY - micLen, micLen, refSegment, refLen)
+            if (d >= 0 && (delaySamples < 0 || abs(d - delaySamples) > 64)) {
+                delaySamples = d
+                resetFilters()
+            }
         }
-        if (delayBlocks < 0) {
+        if (delaySamples < 0) {
             emit(inBlock, null)
             publishStats(cancelling = false)
             return
         }
 
-        val lead = (delayBlocks - config.delayMarginBlocks).coerceAtLeast(0).toLong() * n
+        val lead = (delaySamples - config.delayMarginSamples).coerceAtLeast(0).toLong()
         reference.read(refEnd - lead - n, xNew, n)
         cancelLinear(inBlock, xNew)
         emit(ef, yf)
@@ -368,61 +373,13 @@ class EchoCanceller(
         }
     }
 
-    // ------------------------------------------------------------------ delay estimation
-
-    private fun pushEnvelope(micEnergy: Float, refEnergy: Float) {
-        val i = (envTotal % envSize).toInt()
-        micEnv[i] = 10f * log10(micEnergy + 1e-10f)
-        refEnv[i] = 10f * log10(refEnergy + 1e-10f)
-        envTotal++
-    }
-
-    private fun estimateDelay() {
-        val avail = minOf(envTotal, envSize.toLong()).toInt()
-        if (avail < MIN_ENVELOPE_BLOCKS) return
-        val lags = minOf(maxLag, avail - MIN_OVERLAP_BLOCKS)
-        if (lags <= 0) return
-        val first = envTotal - avail // chronological index of the oldest stored value
-        var best = -1
-        var bestCorr = -2.0
-        val corr = DoubleArray(lags + 1)
-        for (lag in 0..lags) {
-            // corr(mic[t], ref[t - lag]) for t in [first + lag, envTotal)
-            var sa = 0.0; var sb = 0.0; var saa = 0.0; var sbb = 0.0; var sab = 0.0
-            var cnt = 0
-            var t = first + lag
-            while (t < envTotal) {
-                val a = micEnv[(t % envSize).toInt()].toDouble()
-                val b = refEnv[((t - lag) % envSize).toInt()].toDouble()
-                sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b
-                cnt++; t++
-            }
-            val cov = sab - sa * sb / cnt
-            val va = saa - sa * sa / cnt
-            val vb = sbb - sb * sb / cnt
-            val c = if (va <= 1e-6 || vb <= 1e-6) 0.0 else cov / sqrt(va * vb)
-            corr[lag] = c
-            if (c > bestCorr) { bestCorr = c; best = lag }
-        }
-        var second = -2.0
-        for (lag in 0..lags) if (abs(lag - best) > 2 && corr[lag] > second) second = corr[lag]
-        if (best < 0 || bestCorr < 0.35 || bestCorr - second < 0.05) return
-
-        if (candidate >= 0 && abs(best - candidate) <= 1) candidateHits++ else { candidate = best; candidateHits = 1 }
-        if (candidateHits >= 2 && (delayBlocks < 0 || abs(best - delayBlocks) > 2)) {
-            delayBlocks = best
-            resetFilters()
-        }
-    }
-
     // ------------------------------------------------------------------ helpers
 
     private fun resetDelay() {
-        delayBlocks = -1
-        candidate = -1
-        candidateHits = 0
-        envTotal = 0
-        blocksSinceEstimate = 0
+        estimator.reset()
+        delaySamples = -1
+        micHistoryLen = 0
+        samplesSinceEstimate = 0
         resetFilters()
     }
 
@@ -439,7 +396,7 @@ class EchoCanceller(
         stats = Stats(
             cancelling = cancelling,
             musicActive = musicActive,
-            delayMs = if (delayBlocks >= 0) delayBlocks * n * 1000 / rate else null,
+            delayMs = if (delaySamples >= 0) delaySamples * 1000 / rate else null,
             erleDb = erle,
         )
     }
@@ -463,8 +420,8 @@ class EchoCanceller(
 
     companion object {
         private const val SILENCE = 1e-7f
-        private const val ESTIMATE_EVERY_BLOCKS = 31
-        private const val MIN_ENVELOPE_BLOCKS = 120
-        private const val MIN_OVERLAP_BLOCKS = 60
+        private const val HISTORY = 32_768
+        private const val FIRST_ESTIMATE = 16_000
+        private const val ESTIMATE_EVERY = 8_000
     }
 }
