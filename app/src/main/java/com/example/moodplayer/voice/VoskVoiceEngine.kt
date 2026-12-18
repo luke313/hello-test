@@ -1,0 +1,223 @@
+package com.example.moodplayer.voice
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.NoiseSuppressor
+import androidx.core.content.ContextCompat
+import com.example.moodplayer.data.MicSource
+import com.example.moodplayer.diag.AppLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.StorageService
+import kotlin.coroutines.resume
+
+/**
+ * Vosk-based engine. Reads the microphone itself (instead of Vosk's SpeechService) so we can
+ * choose the audio source and attach AcousticEchoCanceler / NoiseSuppressor.
+ */
+class VoskVoiceEngine(private val context: Context) : VoiceEngine {
+
+    private val _modelStatus = MutableStateFlow<ModelStatus>(ModelStatus.NotLoaded)
+    override val modelStatus: StateFlow<ModelStatus> = _modelStatus.asStateFlow()
+
+    override val echoCancelerAvailable: Boolean by lazy { safe { AcousticEchoCanceler.isAvailable() } }
+    override val noiseSuppressorAvailable: Boolean by lazy { safe { NoiseSuppressor.isAvailable() } }
+
+    @Volatile private var model: Model? = null
+    private val loadMutex = Mutex()
+
+    @Volatile private var worker: Thread? = null
+    /** Incremented per listening session; a loop runs only while its id is current. */
+    private val session = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var activeId = -1
+    override val isListening: Boolean get() = activeId == session.get() && worker?.isAlive == true
+
+    override suspend fun ensureModel(): Boolean = loadMutex.withLock {
+        if (model != null) return@withLock true
+        _modelStatus.value = ModelStatus.Loading
+        val started = System.currentTimeMillis()
+        AppLog.i(TAG, "Loading Vosk model…")
+        val result = withContext(Dispatchers.IO) {
+            suspendCancellableCoroutine<Result<Model>> { cont ->
+                try {
+                    // Copies assets/model-fa -> filesDir/model once (re-copied when assets/model-fa/uuid changes).
+                    StorageService.unpack(
+                        context, ASSET_DIR, TARGET_DIR,
+                        { m -> if (cont.isActive) cont.resume(Result.success(m)) },
+                        { e -> if (cont.isActive) cont.resume(Result.failure(e)) },
+                    )
+                } catch (e: Throwable) {
+                    if (cont.isActive) cont.resume(Result.failure(e))
+                }
+            }
+        }
+        val elapsed = System.currentTimeMillis() - started
+        result.fold(
+            onSuccess = {
+                model = it
+                _modelStatus.value = ModelStatus.Ready(elapsed)
+                AppLog.i(TAG, "Model loaded in $elapsed ms")
+                true
+            },
+            onFailure = {
+                _modelStatus.value = ModelStatus.Failed(it.message ?: it.javaClass.simpleName)
+                AppLog.e(TAG, "Model load failed after $elapsed ms", it)
+                false
+            },
+        )
+    }
+
+    @SuppressLint("MissingPermission") // checked right below
+    override fun start(grammarJson: String, audio: AudioConfig, listener: RecognitionListener): Boolean {
+        val m = model
+        if (m == null) {
+            listener.onError("model not loaded")
+            return false
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            listener.onError("RECORD_AUDIO not granted")
+            return false
+        }
+        stop()
+
+        val source = when (audio.source) {
+            MicSource.VOICE_RECOGNITION -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            MicSource.VOICE_COMMUNICATION -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        }
+        val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val bufSize = maxOf(minBuf, SAMPLE_RATE / 5 * 2) // >= 200 ms
+        val record = try {
+            AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize * 2)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "AudioRecord creation failed", e)
+            listener.onError("microphone unavailable")
+            return false
+        }
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            AppLog.e(TAG, "AudioRecord not initialized (source=${audio.source})")
+            listener.onError("microphone unavailable")
+            return false
+        }
+
+        val effects = mutableListOf<AudioEffect>()
+        if (audio.useEffects) {
+            if (echoCancelerAvailable) safeCreate { AcousticEchoCanceler.create(record.audioSessionId) }?.let { effects += it }
+            if (noiseSuppressorAvailable) safeCreate { NoiseSuppressor.create(record.audioSessionId) }?.let { effects += it }
+            effects.forEach { runCatching { it.enabled = true } }
+        }
+
+        val recognizer = try {
+            Recognizer(m, SAMPLE_RATE.toFloat(), grammarJson).apply { setWords(true) }
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Recognizer creation failed", e)
+            effects.forEach { it.release() }
+            record.release()
+            listener.onError("recognizer error")
+            return false
+        }
+
+        AppLog.i(
+            TAG,
+            "Listening: source=${audio.source}, AEC=${effects.any { it is AcousticEchoCanceler }}, " +
+                "NS=${effects.any { it is NoiseSuppressor }}",
+        )
+        val id = session.incrementAndGet()
+        activeId = id
+        val t = Thread({ loop(id, record, recognizer, effects, listener) }, "vosk-listener")
+        worker = t
+        t.start()
+        return true
+    }
+
+    private fun loop(id: Int, record: AudioRecord, recognizer: Recognizer, effects: List<AudioEffect>, listener: RecognitionListener) {
+        val buffer = ShortArray(SAMPLE_RATE / 10) // 100 ms
+        var lastPartial = ""
+        fun running() = session.get() == id
+        try {
+            record.startRecording()
+            while (running()) {
+                val n = record.read(buffer, 0, buffer.size)
+                if (n < 0) {
+                    AppLog.e(TAG, "AudioRecord.read error $n")
+                    listener.onError("microphone read error")
+                    break
+                }
+                if (n == 0) continue
+                if (recognizer.acceptWaveForm(buffer, n)) {
+                    lastPartial = ""
+                    parseResult(recognizer.result)?.let { if (running()) listener.onResult(it) }
+                } else {
+                    val partial = runCatching { JSONObject(recognizer.partialResult).optString("partial") }.getOrDefault("")
+                    if (partial != lastPartial) {
+                        lastPartial = partial
+                        if (running()) listener.onPartial(partial)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            AppLog.e(TAG, "Recognition loop crashed", e)
+            if (running()) listener.onError("recognition error")
+        } finally {
+            runCatching { record.stop() }
+            record.release()
+            effects.forEach { runCatching { it.release() } }
+            recognizer.close()
+        }
+    }
+
+    override fun stop() {
+        session.incrementAndGet() // invalidates the running loop
+        val t = worker
+        worker = null
+        if (t != null && t != Thread.currentThread()) {
+            runCatching { t.join(1_000) }
+        }
+    }
+
+    companion object {
+        private const val TAG = "Voice"
+        private const val SAMPLE_RATE = 16_000
+        const val ASSET_DIR = "model-fa"
+        private const val TARGET_DIR = "model"
+
+        /** Parses a Vosk final result JSON; returns null for empty results. */
+        fun parseResult(json: String): Recognition? {
+            val o = runCatching { JSONObject(json) }.getOrNull() ?: return null
+            val text = o.optString("text").trim()
+            if (text.isEmpty()) return null
+            val words = o.optJSONArray("result")
+            var sum = 0.0
+            var count = 0
+            if (words != null) {
+                for (i in 0 until words.length()) {
+                    val w = words.optJSONObject(i) ?: continue
+                    if (w.optString("word") == PersianNormalizer.UNK) continue
+                    sum += w.optDouble("conf", 0.0)
+                    count++
+                }
+            }
+            val conf = if (count == 0) 0f else (sum / count).toFloat()
+            return Recognition(text, conf)
+        }
+
+        private inline fun safe(block: () -> Boolean): Boolean = try { block() } catch (_: Throwable) { false }
+        private inline fun <T> safeCreate(block: () -> T?): T? = try { block() } catch (_: Throwable) { null }
+    }
+}
