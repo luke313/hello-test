@@ -58,6 +58,7 @@ class VoiceController(
     val feedback: SharedFlow<Boolean> = _feedback.asSharedFlow()
 
     private var earlyDucked = false
+    private var lastFinalNanos = 0L
     private var earlyDuckJob: Job? = null
     private var timeoutJob: Job? = null
     private var tone: ToneGenerator? = null
@@ -120,10 +121,12 @@ class VoiceController(
             CommandVocabulary.grammarJson(includeWake = true),
             AudioConfig(s.micSource, s.echoCanceler, s.musicEchoCanceller),
             object : RecognitionListener {
-                override fun onPartial(text: String) = post { onWakePartial(text) }
+                override fun onPartial(text: String) = post { _state.update { it.copy(partial = text) } }
                 override fun onResult(result: Recognition) = post { onWakeResult(result, s.minConfidence) }
                 override fun onError(message: String) = post { fail("خطای میکروفون: $message") }
+                override fun onWakeCheck(accepted: Boolean, confidence: Float) = post { onWakeVerified(accepted) }
             },
+            wakeWord = CommandVocabulary.WAKE_PHRASE,
         )
         if (!ok) {
             fail("شروع شنیدن ممکن نشد")
@@ -138,16 +141,18 @@ class VoiceController(
     }
 
     /**
-     * Ducks the music as soon as the wake word appears in the partial result, so the command
-     * that follows is spoken over quiet music (much easier to recognize).
+     * Ducks the music as soon as the wake word is confirmed by the second-pass check (it appeared
+     * in a partial result and a separate decode of the last 1.5 s agrees), so the command that
+     * follows is spoken over quiet music. Unconfirmed flickers in partial results are ignored.
      */
-    private fun onWakePartial(text: String) {
-        _state.update { it.copy(partial = text) }
+    private fun onWakeVerified(accepted: Boolean) {
+        if (!accepted) return
         if (_state.value.mode != ListenMode.WAKE_WORD || earlyDucked || _state.value.awaitingCommand) return
-        if (!parser.parseWake(text).wakeHeard) return
+        // The utterance already ended (short "سیمرغ بعدی"): its final result was handled.
+        if (System.nanoTime() - lastFinalNanos < 700_000_000L) return
         earlyDucked = true
         executor.duck()
-        AppLog.i(TAG, "Wake word in partial result, music ducked")
+        AppLog.i(TAG, "Wake word confirmed, music ducked")
         earlyDuckJob?.cancel()
         earlyDuckJob = scope.launch {
             delay(EARLY_DUCK_MAX_MS) // safety net if no final result arrives
@@ -164,6 +169,7 @@ class VoiceController(
 
     private fun onWakeResult(r: Recognition, minConfidence: Float) {
         if (_state.value.mode != ListenMode.WAKE_WORD) return
+        lastFinalNanos = System.nanoTime()
         try {
             handleWakeResult(r, minConfidence)
         } finally {
@@ -189,8 +195,10 @@ class VoiceController(
         val wake = parser.parseWake(r.text)
         logResult(r, wake.command, minConfidence, wake = wake.wakeHeard)
         if (!wake.wakeHeard) return
-        if (r.confidence < minConfidence) {
-            AppLog.i(TAG, "Wake phrase ignored: confidence ${fmt(r.confidence)} < ${fmt(minConfidence)}")
+        // Confidence of the wake word itself (the utterance mean is diluted by other words).
+        val wakeConf = r.confidenceOf(CommandVocabulary.WAKE_PHRASE)
+        if (wakeConf < minConfidence) {
+            AppLog.i(TAG, "Wake word ignored: its confidence ${fmt(wakeConf)} < ${fmt(minConfidence)}")
             return
         }
         if (wake.command != null) {
@@ -235,15 +243,27 @@ class VoiceController(
     }
 
     /** Applies confidence threshold, executes, returns the Persian feedback line. */
+    /** Mean confidence of the words that matter (decoys and [unk] excluded). */
+    private fun commandConfidence(r: Recognition): Float {
+        val relevant = r.words.filter {
+            val w = PersianNormalizer.normalize(it.word)
+            w != PersianNormalizer.UNK && w !in decoys
+        }
+        return if (relevant.isEmpty()) r.confidence else relevant.map { it.confidence }.average().toFloat()
+    }
+
+    private val decoys = CommandVocabulary.DECOY_WORDS.map { PersianNormalizer.normalize(it) }.toSet()
+
     private fun handleCommand(r: Recognition, command: VoiceCommand?, minConfidence: Float): String {
+        val confidence = commandConfidence(r)
         return when {
             command == null -> {
                 feedback(false)
                 "متوجه نشدم: «${r.text}»"
             }
-            r.confidence < minConfidence -> {
+            confidence < minConfidence -> {
                 feedback(false)
-                "مطمئن نیستم (${percent(r.confidence)}): «${r.text}»"
+                "مطمئن نیستم (${percent(confidence)}): «${r.text}»"
             }
             else -> {
                 executor.execute(command)
@@ -286,7 +306,8 @@ class VoiceController(
     private fun logResult(r: Recognition, command: VoiceCommand?, min: Float, wake: Boolean = false) {
         AppLog.i(
             TAG,
-            "Heard '${r.text}' conf=${fmt(r.confidence)} (min ${fmt(min)})" +
+            "Heard '${r.text}' conf=${fmt(r.confidence)} (min ${fmt(min)}) words=" +
+                r.words.joinToString(" ") { it.word + ":" + fmt(it.confidence) } +
                 (if (wake) " wake=yes" else "") + " -> ${command ?: "no command"}",
         )
     }

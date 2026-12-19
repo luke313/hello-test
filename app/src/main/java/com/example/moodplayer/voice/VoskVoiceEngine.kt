@@ -40,6 +40,12 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
     override val modelStatus: StateFlow<ModelStatus> = _modelStatus.asStateFlow()
 
     override val echoCancelerAvailable: Boolean by lazy { safe { AcousticEchoCanceler.isAvailable() } }
+    /** Whether the device declares support for the UNPROCESSED microphone source. */
+    override val unprocessedSupported: Boolean by lazy {
+        val am = context.getSystemService(android.media.AudioManager::class.java)
+        am?.getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+    }
+
     override val noiseSuppressorAvailable: Boolean by lazy { safe { NoiseSuppressor.isAvailable() } }
 
     private val _echoStats = MutableStateFlow<EchoCanceller.Stats?>(null)
@@ -50,7 +56,7 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
 
     override fun recordEchoDump(seconds: Int): Boolean {
         if (!softwareAecActive) return false
-        pendingDump = EchoDumpRecorder(java.io.File(context.filesDir, "aec-dump"), seconds)
+        pendingDump = EchoDumpRecorder(java.io.File(context.filesDir, "aec-dump"), seconds, PlaybackReference.buffer)
         AppLog.i(TAG, "Echo dump requested: $seconds s")
         return true
     }
@@ -100,7 +106,7 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
     }
 
     @SuppressLint("MissingPermission") // checked right below
-    override fun start(grammarJson: String, audio: AudioConfig, listener: RecognitionListener): Boolean {
+    override fun start(grammarJson: String, audio: AudioConfig, listener: RecognitionListener, wakeWord: String?): Boolean {
         val m = model
         if (m == null) {
             listener.onError("model not loaded")
@@ -115,6 +121,8 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
         val source = when (audio.source) {
             MicSource.VOICE_RECOGNITION -> MediaRecorder.AudioSource.VOICE_RECOGNITION
             MicSource.VOICE_COMMUNICATION -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            MicSource.UNPROCESSED -> MediaRecorder.AudioSource.UNPROCESSED
+            MicSource.MIC -> MediaRecorder.AudioSource.MIC
         }
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufSize = maxOf(minBuf, SAMPLE_RATE / 5 * 2) // >= 200 ms
@@ -159,7 +167,12 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
         val canceller = if (audio.softwareAec) EchoCanceller(PlaybackReference.buffer) else null
         val id = session.incrementAndGet()
         activeId = id
-        val t = Thread({ loop(id, record, recognizer, effects, canceller, listener) }, "vosk-listener")
+        val verifier = wakeWord?.let { w ->
+            runCatching { WakeVerifier(m, w, listener) { session.get() == id } }
+                .onFailure { AppLog.e(TAG, "Wake verifier unavailable", it) }
+                .getOrNull()
+        }
+        val t = Thread({ loop(id, record, recognizer, effects, canceller, verifier, listener) }, "vosk-listener")
         worker = t
         t.start()
         return true
@@ -171,11 +184,13 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
         recognizer: Recognizer,
         effects: List<AudioEffect>,
         canceller: EchoCanceller?,
+        verifier: WakeVerifier?,
         listener: RecognitionListener,
     ) {
         val buffer = ShortArray(SAMPLE_RATE / 10) // 100 ms
         val cleaned = ShortArray(buffer.size + 1024)
         var lastStatsLog = 0L
+        var silentReads = 0
         var dump: EchoDumpRecorder? = null
         softwareAecActive = canceller != null
         var lastPartial = ""
@@ -191,6 +206,17 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
                 }
                 if (n == 0) continue
                 val now = System.nanoTime()
+                // Another app (e.g. a voice assistant) can take the microphone; Android then hands
+                // us pure silence. Real rooms are never below about -80 dBFS.
+                var energy = 0.0
+                for (i in 0 until n) energy += buffer[i].toDouble() * buffer[i]
+                val dbfs = 10 * kotlin.math.log10(energy / n / (32768.0 * 32768.0) + 1e-12)
+                if (dbfs < -85) {
+                    if (++silentReads == 10) AppLog.w(TAG, "Microphone delivers silence (another app may be using it)")
+                } else {
+                    if (silentReads >= 10) AppLog.i(TAG, "Microphone sound is back after ${silentReads * 100} ms of silence")
+                    silentReads = 0
+                }
                 var audio = buffer
                 var count = n
                 if (canceller != null) {
@@ -218,14 +244,17 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
                     }
                     if (count == 0) continue
                 }
+                verifier?.feed(audio, count)
                 if (recognizer.acceptWaveForm(audio, count)) {
                     lastPartial = ""
+                    verifier?.onUtteranceEnd()
                     parseResult(recognizer.result)?.let { if (running()) listener.onResult(it) }
                 } else {
                     val partial = runCatching { JSONObject(recognizer.partialResult).optString("partial") }.getOrDefault("")
                     if (partial != lastPartial) {
                         lastPartial = partial
                         if (running()) listener.onPartial(partial)
+                        verifier?.onPartial(partial)
                     }
                 }
             }
@@ -237,6 +266,7 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
             record.release()
             effects.forEach { runCatching { it.release() } }
             recognizer.close()
+            verifier?.close()
             _echoStats.value = null
             softwareAecActive = false
             dump?.finish()
@@ -266,16 +296,20 @@ class VoskVoiceEngine(private val context: Context) : VoiceEngine {
             val words = o.optJSONArray("result")
             var sum = 0.0
             var count = 0
+            val list = ArrayList<RecognizedWord>()
             if (words != null) {
                 for (i in 0 until words.length()) {
                     val w = words.optJSONObject(i) ?: continue
-                    if (w.optString("word") == PersianNormalizer.UNK) continue
-                    sum += w.optDouble("conf", 0.0)
+                    val word = w.optString("word")
+                    val c = w.optDouble("conf", 0.0)
+                    list += RecognizedWord(word, c.toFloat())
+                    if (word == PersianNormalizer.UNK) continue
+                    sum += c
                     count++
                 }
             }
             val conf = if (count == 0) 0f else (sum / count).toFloat()
-            return Recognition(text, conf)
+            return Recognition(text, conf, list)
         }
 
         private inline fun safe(block: () -> Boolean): Boolean = try { block() } catch (_: Throwable) { false }

@@ -27,6 +27,8 @@ object PlaybackReference : TeeAudioProcessor.AudioBufferSink {
     private var encoding = C.ENCODING_INVALID
     private var resampler: Resampler? = null
     private var mono = FloatArray(4096)
+    private var shorts = ShortArray(8192)
+    private var floats = FloatArray(8192)
 
     override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         channels = channelCount
@@ -48,12 +50,27 @@ object PlaybackReference : TeeAudioProcessor.AudioBufferSink {
         if (frames <= 0) return
         if (mono.size < frames) mono = FloatArray(frames)
         val gain = 1f / ch
-        for (f in 0 until frames) {
-            var sum = 0f
-            for (c in 0 until ch) {
-                sum += if (bytesPerSample == 2) bb.short / 32768f else bb.float
+        val total = frames * ch
+        if (bytesPerSample == 2) {
+            // Bulk copy: per-sample ByteBuffer reads are very slow, especially in debug builds.
+            if (shorts.size < total) shorts = ShortArray(total)
+            bb.asShortBuffer().get(shorts, 0, total)
+            val scale = gain / 32768f
+            var k = 0
+            for (f in 0 until frames) {
+                var sum = 0
+                for (c in 0 until ch) sum += shorts[k++]
+                mono[f] = sum * scale
             }
-            mono[f] = sum * gain
+        } else {
+            if (floats.size < total) floats = FloatArray(total)
+            bb.asFloatBuffer().get(floats, 0, total)
+            var k = 0
+            for (f in 0 until frames) {
+                var sum = 0f
+                for (c in 0 until ch) sum += floats[k++]
+                mono[f] = sum * gain
+            }
         }
         val now = System.nanoTime()
         r.process(mono, frames) { out, n -> buffer.write(out, n, now) }

@@ -10,8 +10,20 @@ sealed interface ModelStatus {
     data class Failed(val reason: String) : ModelStatus
 }
 
+data class RecognizedWord(val word: String, val confidence: Float)
+
 /** One final recognizer result. [confidence] is the mean word confidence (0..1). */
-data class Recognition(val text: String, val confidence: Float)
+data class Recognition(
+    val text: String,
+    val confidence: Float,
+    val words: List<RecognizedWord> = emptyList(),
+) {
+    /** Highest confidence of [word] in this result (0 when absent), compared after normalization. */
+    fun confidenceOf(word: String): Float {
+        val target = PersianNormalizer.normalize(word)
+        return words.filter { PersianNormalizer.normalize(it.word) == target }.maxOfOrNull { it.confidence } ?: 0f
+    }
+}
 
 data class AudioConfig(
     val source: MicSource,
@@ -25,6 +37,9 @@ interface RecognitionListener {
     fun onPartial(text: String)
     fun onResult(result: Recognition)
     fun onError(message: String)
+
+    /** Result of the second-pass wake-word check (only when started with a wake word). */
+    fun onWakeCheck(accepted: Boolean, confidence: Float) {}
 }
 
 /**
@@ -39,12 +54,13 @@ interface VoiceEngine {
     val isListening: Boolean
     val echoCancelerAvailable: Boolean
     val noiseSuppressorAvailable: Boolean
+    val unprocessedSupported: Boolean
 
     /** Loads the model if needed (off the main thread). Returns true when ready. */
     suspend fun ensureModel(): Boolean
 
     /** Starts listening with a closed grammar (JSON array). Returns false if it could not start. */
-    fun start(grammarJson: String, audio: AudioConfig, listener: RecognitionListener): Boolean
+    fun start(grammarJson: String, audio: AudioConfig, listener: RecognitionListener, wakeWord: String? = null): Boolean
 
     fun stop()
 

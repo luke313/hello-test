@@ -53,12 +53,44 @@ object CommandVocabulary {
         ),
     )
 
+    /**
+     * Ordinary words added to the grammar only as "decoys". With a tiny closed grammar the
+     * recognizer forces any sound (music, chatter) onto the nearest phrase, often the wake word,
+     * with confidence 1.0. Decoys give that sound somewhere else to go. Includes words that sound
+     * like the wake word (سیم، مرغ، سیما…). They never trigger anything. All are in the model's
+     * vocabulary (checked by VocabularyModelTest).
+     */
+    val DECOY_WORDS: List<String> = listOf(
+        "آب", "آدم", "آره", "آسمان", "آقا", "آمد", "آن", "آنجا", "آنها", "از",
+        "است", "اصلا", "الان", "اما", "امروز", "او", "اومد", "اگر", "ایران", "این",
+        "اینجا", "با", "باران", "باز", "باشد", "باشه", "ببین", "بخور", "بد", "برادر",
+        "برای", "بزرگ", "بشین", "بله", "به", "بهار", "بود", "بچه", "بگو", "بگیر",
+        "بی", "بیا", "بیار", "تا", "تار", "ترانه", "تهران", "تو", "جان", "جانم",
+        "جواب", "حالا", "حتما", "حرف", "خاطره", "خانم", "خانه", "خب", "خواننده", "خواهر",
+        "خوب", "خورشید", "خونه", "خیابان", "خیلی", "دارم", "داره", "داری", "دانشگاه", "دختر",
+        "در", "درست", "دریا", "دست", "دقیقه", "دل", "دلت", "دلم", "ده", "دو",
+        "دوست", "دیدم", "دیدی", "دیروز", "دیگر", "دیگه", "رفت", "رفتم", "روز", "رویا",
+        "زن", "ساز", "ساعت", "سال", "ستاره", "سر", "سرخ", "سمت", "سه", "سوال",
+        "سی", "سیاست", "سیامک", "سیاه", "سیاوش", "سیب", "سید", "سیر", "سیری", "سیصد",
+        "سیل", "سیم", "سیما", "سیمان", "سیمی", "سیمین", "سینما", "سینه", "سینی", "سیگار",
+        "شاید", "شب", "شد", "شش", "شعر", "شما", "شهر", "شود", "شیمی", "صبح",
+        "صد", "صدات", "ظهر", "عزیز", "عشق", "عصر", "غذا", "غلط", "فردا", "فقط",
+        "فکر", "قلب", "قهوه", "ما", "مادر", "ماشین", "ماه", "مدرسه", "مرد", "مردم",
+        "مرز", "مرغ", "مرغی", "مرگ", "مریم", "مشکل", "من", "موسیقی", "میاد", "میرم",
+        "میشه", "میگم", "میگه", "می‌کنم", "نان", "ندارم", "نمیشه", "نه", "هزار", "هست",
+        "هشت", "هفت", "هفته", "هم", "همه", "هیچ", "وقت", "ولی", "پا", "پدر",
+        "پسر", "پنج", "پول", "پیانو", "چای", "چرا", "چشم", "چشمات", "چطور", "چه",
+        "چهار", "چون", "چی", "کار", "کجا", "کرد", "کرده", "کشور", "کلمه", "کند",
+        "که", "کوچک", "کی", "گفت", "گفتم", "گل", "گوش", "گیتار", "یار", "یعنی",
+        "یک",
+    )
+
     /** Phrases given to the recognizer as a closed grammar (plus "[unk]"). */
     fun grammarPhrases(includeWake: Boolean): List<String> {
         val commands = phrases.values.flatten()
-        if (!includeWake) return commands
+        if (!includeWake) return commands + DECOY_WORDS
         // The wake phrase alone, and wake + command in one breath.
-        return listOf(WAKE_PHRASE) + commands.map { "$WAKE_PHRASE $it" } + commands
+        return listOf(WAKE_PHRASE) + commands.map { "$WAKE_PHRASE $it" } + commands + DECOY_WORDS
     }
 
     /** JSON array accepted by `org.vosk.Recognizer(model, rate, grammar)`. */
@@ -69,7 +101,13 @@ object CommandVocabulary {
 
     /** Every distinct word used anywhere in the grammar (model spelling, not normalized). */
     fun allWords(): Set<String> =
-        (phrases.values.flatten() + WAKE_PHRASE).flatMap { it.split(' ') }.filter { it.isNotBlank() }.toSet()
+        (phrases.values.flatten() + WAKE_PHRASE + DECOY_WORDS).flatMap { it.split(' ') }.filter { it.isNotBlank() }.toSet()
+
+    /** Grammar of the second-pass wake check: the wake word against the decoys only. */
+    fun wakeVerifyGrammarJson(): String =
+        (listOf(WAKE_PHRASE) + DECOY_WORDS + PersianNormalizer.UNK)
+            .distinct()
+            .joinToString(prefix = "[", postfix = "]", separator = ",") { "\"" + escape(it) + "\"" }
 
     private fun escape(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"")
 }

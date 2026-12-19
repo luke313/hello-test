@@ -92,6 +92,13 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenLogs: () -> Unit
             Choice("VOICE_COMMUNICATION (حذف اکوی قوی‌تر در بعضی گوشی‌ها)", settings.micSource == MicSource.VOICE_COMMUNICATION) {
                 vm.setMicSource(MicSource.VOICE_COMMUNICATION)
             }
+            Choice(
+                "UNPROCESSED (صدای خام، بدون پردازش گوشی)" + if (vm.unprocessedSupported) "" else " — گوشی پشتیبانی رسمی اعلام نکرده",
+                settings.micSource == MicSource.UNPROCESSED,
+            ) { vm.setMicSource(MicSource.UNPROCESSED) }
+            Choice("MIC (میکروفون عمومی)", settings.micSource == MicSource.MIC) {
+                vm.setMicSource(MicSource.MIC)
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("حذف صدای موزیک از میکروفون (نرم‌افزاری)", Modifier.weight(1f))
                 Switch(checked = settings.musicEchoCanceller, onCheckedChange = vm::setMusicEchoCanceller)

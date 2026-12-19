@@ -84,3 +84,40 @@ class CommandParserTest {
         assertFalse(CommandVocabulary.grammarJson(includeWake = false).contains("سیمرغ"))
     }
 }
+
+class DecoyGrammarTest {
+    private val commandTokens = CommandVocabulary.phrases.values.flatten()
+        .flatMap { PersianNormalizer.tokens(it) }.toSet() + PersianNormalizer.tokens(CommandVocabulary.WAKE_PHRASE)
+
+    @org.junit.Test fun decoysNeverOverlapCommandsOrWakeWord() {
+        val clash = CommandVocabulary.DECOY_WORDS.map { PersianNormalizer.normalize(it) }.filter { it in commandTokens }
+        org.junit.Assert.assertTrue("decoys that are command words: $clash", clash.isEmpty())
+    }
+
+    @org.junit.Test fun decoysAreInBothGrammars() {
+        val wakeGrammar = CommandVocabulary.grammarJson(includeWake = true)
+        val pttGrammar = CommandVocabulary.grammarJson(includeWake = false)
+        for (d in listOf("سیم", "مرغ", "سیما")) {
+            org.junit.Assert.assertTrue(wakeGrammar.contains("\"$d\""))
+            org.junit.Assert.assertTrue(pttGrammar.contains("\"$d\""))
+        }
+        val verify = CommandVocabulary.wakeVerifyGrammarJson()
+        org.junit.Assert.assertTrue(verify.contains("\"${CommandVocabulary.WAKE_PHRASE}\""))
+        org.junit.Assert.assertFalse("verify grammar must not contain commands", verify.contains("\"بعدی\""))
+    }
+
+    @org.junit.Test fun decoysDoNotBreakCommandParsing() {
+        val parser = CommandParser()
+        org.junit.Assert.assertEquals(WakeMatch(true, VoiceCommand.NEXT), parser.parseWake("مرغ سیم سیمرغ بعدی"))
+        org.junit.Assert.assertEquals(WakeMatch(false, null), parser.parseWake("سیم مرغ سیما"))
+    }
+
+    @org.junit.Test fun confidenceOfUsesTheWordItself() {
+        val r = Recognition(
+            "او سیمرغ بعدی", 0.5f,
+            listOf(RecognizedWord("او", 0.2f), RecognizedWord("سیمرغ", 0.95f), RecognizedWord("بعدی", 0.4f)),
+        )
+        org.junit.Assert.assertEquals(0.95f, r.confidenceOf("سیمرغ"), 1e-6f)
+        org.junit.Assert.assertEquals(0f, r.confidenceOf("مرغ"), 1e-6f)
+    }
+}

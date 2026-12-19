@@ -39,6 +39,9 @@ class ReferenceBuffer(
     /** Player volume; applies to audio at the moment it is played, so it is read, not written. */
     @Volatile override var outputGain = 1f
 
+    /** Diagnostics: receives every write (samples, count, time). */
+    @Volatile var tap: ((FloatArray, Int, Long) -> Unit)? = null
+
     /** Number of clock re-anchors (discontinuities: start, seek, pause/resume). For diagnostics. */
     @Volatile var reanchors = 0
         private set
@@ -48,6 +51,7 @@ class ReferenceBuffer(
         for (i in 0 until n) ring[((written + i) % ring.size).toInt()] = samples[i]
         written += n
         lastWriteNanos = nanos
+        tap?.invoke(samples, n, nanos)
         val predicted = predict(nanos)
         val error = written - predicted
         if (!anchored || abs(error) > sampleRate * REANCHOR_SECONDS) {

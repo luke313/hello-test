@@ -17,7 +17,7 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 enum class VoiceMode { PUSH_TO_TALK, WAKE_WORD }
 
 /** Which `MediaRecorder.AudioSource` the recognizer reads from. */
-enum class MicSource { VOICE_RECOGNITION, VOICE_COMMUNICATION }
+enum class MicSource { VOICE_RECOGNITION, VOICE_COMMUNICATION, UNPROCESSED, MIC }
 
 /** Order of the song list (and of the queue built from it). */
 enum class LibrarySort { TITLE, DATE_ADDED }

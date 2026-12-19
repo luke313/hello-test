@@ -43,6 +43,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val modelStatus = graph.voiceEngine.modelStatus
     val echoCancelerAvailable get() = graph.voiceEngine.echoCancelerAvailable
     val noiseSuppressorAvailable get() = graph.voiceEngine.noiseSuppressorAvailable
+    val unprocessedSupported get() = graph.voiceEngine.unprocessedSupported
     val settings: StateFlow<Settings> = graph.settings.settings.stateIn(viewModelScope, SharingStarted.Eagerly, Settings())
     val wakeServiceRunning = WakeWordService.running
 
