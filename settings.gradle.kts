@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HelloTest"
+rootProject.name = "MoodPlayer"
 include(":app")
